@@ -1,0 +1,505 @@
+<!DOCTYPE html>
+<html lang="lv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Zirgu ferma 3D</title>
+<meta name="claude:search" content="3D jāšanas spēle latviešu valodā. Spēlētājs jāj pa pļavu, vāc ābolus, burkānus un sienu, lēc pāri šķēršļiem un baro izsalkušus zirgus. Krāsaina zirgu fermas spēle datoram un telefonam.">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#8fd0ff;font-family:system-ui,sans-serif;color:#2b1d10;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{display:block}
+.p{position:fixed;background:rgba(255,248,232,.92);border:2px solid #7a5330;border-radius:12px;padding:8px 12px;font-weight:700;font-size:14px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#hud{top:10px;left:10px;line-height:1.7}
+#map{position:fixed;top:10px;right:10px;border-radius:50%;border:3px solid #7a5330;background:#6fae4a}
+#msg{left:50%;top:38%;transform:translateX(-50%);display:none;text-align:center;white-space:nowrap}
+#hint{left:50%;bottom:190px;transform:translateX(-50%);display:none;white-space:nowrap}
+#start{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(30,50,20,.55)}
+#card{position:static;max-width:320px;margin:16px;text-align:center;font-weight:500;line-height:1.5}
+#card h1{margin:4px 0;font-size:26px}
+#card{max-height:92vh;overflow:auto;touch-action:pan-y}
+.sw{width:40px;height:40px;border-radius:50%;padding:0;margin:3px}
+.sw.on{outline:4px solid #2e5fb7}
+#stam{width:130px;height:9px;background:#d8cbb3;border-radius:5px;overflow:hidden}
+#stam i{display:block;height:100%;background:#e8a317}
+#tools{position:fixed;top:142px;z-index:0;right:10px;display:flex;flex-direction:column;gap:6px}
+#tools button{padding:6px 10px}
+button{font:700 16px system-ui;background:#c8742c;color:#fff;border:2px solid #7a5330;border-radius:12px;padding:10px 18px;cursor:pointer;touch-action:none}
+#joy{position:fixed;left:18px;bottom:24px;width:130px;height:130px;border-radius:50%;background:rgba(255,255,255,.35);border:2px solid #fff}
+#knob{position:absolute;left:39px;top:39px;width:52px;height:52px;border-radius:50%;background:#fff}
+#btns{position:fixed;right:14px;bottom:24px;display:flex;flex-direction:column;gap:8px;align-items:stretch}
+</style>
+<div id="hud" class="p"></div>
+<canvas id="map" width="120" height="120"></canvas>
+<div id="msg" class="p"></div>
+<div id="tools"><button id="bHome">🏠 Mājās</button><button id="bRace">🏁 Sacīkstes</button><button id="bSky">🌅 Laiks</button><button id="bSnd">🔊</button></div>
+<div id="hint" class="p"></div>
+<div id="joy"><div id="knob"></div></div>
+<div id="btns"><button id="bFeed">🍎 Barot</button><button id="bJump">⤴ Lēkt</button><button id="bRun">💨 Auļot</button></div>
+<div id="start"><div id="card" class="p">
+<h1>🐴 Zirgu ferma</h1>
+<p>Savāc barību un pabaro 6 zirgus. Katram ir <b>mīļākais ēdiens</b> (redzams virs galvas), tas dod dubultu sātu. Atrodi 10 zelta pakavus, izmēģini sacīkstes un dodies bezgalīgajā pļavā meklēt savvaļas zirgus!</p>
+<p>Izvēlies savu zirgu:<br><span id="pick"></span></p>
+<p><b>Dators:</b> W A S D vai bultiņas, Shift auļot, atstarpe lēkt, E barot.<br><b>Telefons:</b> kursorsvira un pogas.</p>
+<button id="go">Sākt jāt</button>
+</div></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const scene=new THREE.Scene();
+scene.fog=new THREE.Fog(0xbfe3ff,50,125);
+const cam=new THREE.PerspectiveCamera(60,innerWidth/innerHeight,.1,600);
+const ren=new THREE.WebGLRenderer({antialias:true});
+ren.setPixelRatio(Math.min(devicePixelRatio,1.75));
+ren.setSize(innerWidth,innerHeight);
+ren.shadowMap.enabled=true;
+ren.shadowMap.type=THREE.PCFSoftShadowMap;
+document.body.prepend(ren.domElement);
+addEventListener('resize',()=>{cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();ren.setSize(innerWidth,innerHeight)});
+
+const hemi=new THREE.HemisphereLight(0xdff1ff,0x4c6b2a,.7);
+const sun=new THREE.DirectionalLight(0xfff1d0,.85);
+sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);sun.shadow.bias=-.0005;
+Object.assign(sun.shadow.camera,{left:-35,right:35,top:35,bottom:-35,far:120});
+scene.add(hemi,sun,sun.target);
+const skyU={top:{value:new THREE.Color()},low:{value:new THREE.Color()}};
+const sky=new THREE.Mesh(new THREE.SphereGeometry(400,24,12),new THREE.ShaderMaterial({uniforms:skyU,side:THREE.BackSide,depthWrite:false,fog:false,
+  vertexShader:'varying float h;void main(){h=normalize(position).y;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader:'uniform vec3 top;uniform vec3 low;varying float h;void main(){gl_FragColor=vec4(mix(low,top,pow(max(h,0.),.6)),1.);}'}));
+scene.add(sky);
+const skies=[[0x3f8fe8,0xbfe3ff,.7,.85,0xfff1d0],[0x4a4a9a,0xffb27a,.55,.8,0xff9a55],[0x070b22,0x2a3a66,.45,.3,0x9fb8ff]];
+let mode=0;
+function setSky(i){
+  mode=i;const [t,l,h,d,c]=skies[i];
+  skyU.top.value.setHex(t);skyU.low.value.setHex(l);scene.fog.color.setHex(l);
+  hemi.intensity=h;sun.intensity=d;sun.color.setHex(c);
+}
+setSky(0);
+
+const mats={};
+const mat=c=>mats[c]||(mats[c]=new THREE.MeshLambertMaterial({color:c}));
+function add(parent,geo,c,x,y,z){const m=new THREE.Mesh(geo,mat(c));m.position.set(x,y,z);m.castShadow=true;parent.add(m);return m}
+const box=(p,w,h,d,c,x,y,z)=>add(p,new THREE.BoxGeometry(w,h,d),c,x,y,z);
+const cyl=(p,a,b,h,c,x,y,z,s=10)=>add(p,new THREE.CylinderGeometry(a,b,h,s),c,x,y,z);
+const ball=(p,r,c,x,y,z)=>add(p,new THREE.SphereGeometry(r,10,8),c,x,y,z);
+const rnd=(a,b)=>a+Math.random()*(b-a);
+const R=45, obstacles=[];
+
+const grassCv=document.createElement('canvas');grassCv.width=grassCv.height=256;
+{const c=grassCv.getContext('2d');c.fillStyle='#6fae4a';c.fillRect(0,0,256,256);
+for(let i=0;i<2600;i++){c.fillStyle=['#639f40','#7dbb55','#5c9a3c','#84c25a'][i%4];c.fillRect(rnd(0,256),rnd(0,256),2,rnd(3,7))}}
+const grassTex=new THREE.CanvasTexture(grassCv);grassTex.wrapS=grassTex.wrapT=THREE.RepeatWrapping;grassTex.repeat.set(50,50);
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(500,500),new THREE.MeshLambertMaterial({map:grassTex}));
+ground.rotation.x=-Math.PI/2;ground.receiveShadow=true;scene.add(ground);
+/* kalni un mākoņi */
+const hills=new THREE.Group();scene.add(hills);
+const rock=new THREE.MeshBasicMaterial({color:0x7d9bb5,fog:false}),snow=new THREE.MeshBasicMaterial({color:0xf5f8ff,fog:false});
+for(let i=0;i<22;i++){const a=i/22*6.283,h=rnd(22,48),x=Math.cos(a)*170,z=Math.sin(a)*170;
+  const m=new THREE.Mesh(new THREE.ConeGeometry(h*1.3,h,7),rock);m.position.set(x,h/2-2,z);hills.add(m);
+  if(h>34){const c=new THREE.Mesh(new THREE.ConeGeometry(h*.34,h*.262,7),snow);c.position.set(x,h*.87-1.9,z);hills.add(c)}}
+const clouds=[];
+for(let i=0;i<16;i++){const g=new THREE.Group();g.position.set(rnd(-150,150),rnd(32,52),rnd(-150,150));
+  for(let j=0;j<5;j++){const b=ball(g,rnd(2.5,4.5),0xffffff,j*3-6,rnd(-.5,1),rnd(-1.5,1.5));b.castShadow=false;b.scale.y=.6}
+  scene.add(g);clouds.push(g)}
+
+/* šķūnis */
+const barn=new THREE.Group();barn.position.set(-28,0,-28);scene.add(barn);
+box(barn,10,5,8,0xb5362c,0,2.5,0);
+const roof=cyl(barn,0,7.6,3.5,0x5b3a29,0,6.7,0,4);roof.rotation.y=Math.PI/4;
+box(barn,3,3.4,.2,0xf3e3c3,0,1.7,4.05);
+obstacles.push({x:-28,z:-28,r:6.5});
+/* dīķis */
+const pond=add(scene,new THREE.CircleGeometry(7,32),0x3d8fd1,24,.03,-20);pond.rotation.x=-Math.PI/2;pond.castShadow=false;
+obstacles.push({x:24,z:-20,r:7});
+for(const s of [-1,1]){const b=box(barn,.25,3.7,.1,0xb5362c,0,1.7,4.18);b.rotation.z=s*.72}
+/* vējdzirnavas */
+const mill=new THREE.Group();mill.position.set(30,0,20);scene.add(mill);
+cyl(mill,1.4,2.4,9,0xe9ddc4,0,4.5,0,8);add(mill,new THREE.ConeGeometry(1.9,2,8),0x8a3b2a,0,10,0);
+const blades=new THREE.Group();blades.position.set(0,8,-2);mill.add(blades);
+for(let i=0;i<4;i++){const a=new THREE.Group();a.rotation.z=i*Math.PI/2;box(a,.2,5,.12,0x6b4423,0,2.5,0);box(a,1.1,3.6,.08,0xfff8e8,.6,3,0);blades.add(a)}
+obstacles.push({x:30,z:20,r:2.6});
+/* pīles */
+const ducks=[0,1,2,3].map(()=>{const g=new THREE.Group();ball(g,.45,0xffffff,0,.3,0).scale.z=1.4;ball(g,.25,0xffffff,0,.75,.45);box(g,.18,.1,.3,0xff9a1f,0,.72,.75);scene.add(g);return g});
+/* tauriņi / jāņtārpiņi */
+const bugs=[];
+for(let i=0;i<30;i++){const m=new THREE.Mesh(new THREE.PlaneGeometry(.3,.22),new THREE.MeshBasicMaterial({color:[0xffd633,0xff7ab0,0x7ad0ff][i%3],side:THREE.DoubleSide}));
+  m.userData={x:rnd(-R,R),z:rnd(-R,R),p:rnd(0,6)};scene.add(m);bugs.push(m)}
+/* koki un puķes */
+function tree(x,z){
+  cyl(scene,.3,.45,2.4,0x6b4423,x,1.2,z);
+  add(scene,new THREE.ConeGeometry(2,3,8),0x2f7d32,x,3.6,z);
+  add(scene,new THREE.ConeGeometry(1.5,2.4,8),0x3a9440,x,5,z);
+  obstacles.push({x,z,r:.8});
+}
+[[-12,-22],[10,-32],[36,6],[30,30],[-36,12],[-22,32],[6,24],[38,-36],[-6,-38],[-38,-8]].forEach(p=>tree(...p));
+/* šķēršļi lēkšanai */
+const hurdles=[[0,14],[14,4],[-16,0]];
+for(const [x,z] of hurdles){
+  for(const s of [-2,2]) box(scene,.3,1.4,.3,0xffffff,x+s,.7,z);
+  box(scene,4,.2,.2,0xd83a3a,x,.9,z);box(scene,4,.2,.2,0xffffff,x,.5,z);
+}
+
+function blob(p,r,c,x,y,z,sx,sy,sz){const m=add(p,new THREE.SphereGeometry(r,20,14),c,x,y,z);m.scale.set(sx,sy,sz);return m}
+function horse(color,mane){
+  const g=new THREE.Group(),body=new THREE.Group();g.add(body);
+  blob(body,.6,color,0,1.65,0,.9,.95,1.45);
+  blob(body,.55,color,0,1.72,.55,.92,1,1);
+  blob(body,.58,color,0,1.72,-.55,.94,1,1);
+  const neck=new THREE.Group();neck.position.set(0,1.9,.8);body.add(neck);
+  cyl(neck,.23,.38,1.25,color,0,.5,.25,14).rotation.x=.5;
+  blob(neck,.3,color,0,1.12,.62,1,1.05,1.15);
+  cyl(neck,.16,.25,.68,color,0,.93,.94,14).rotation.x=2.15;
+  blob(neck,.18,0x4a362a,0,.74,1.2,1,.9,1);
+  for(const s of [-1,1]){
+    add(neck,new THREE.ConeGeometry(.09,.32,8),color,s*.16,1.48,.52).rotation.z=-s*.2;
+    ball(neck,.075,0x111111,s*.27,1.17,.78);ball(neck,.025,0xffffff,s*.335,1.2,.8);
+    ball(neck,.035,0x111111,s*.1,.75,1.36);
+  }
+  for(let i=0;i<9;i++)blob(neck,.17,mane,0,.12+i*.15,-.14+i*.075,.55,1.1,1);
+  blob(neck,.14,mane,0,1.4,.78,.8,.7,1.2);
+  const tail=new THREE.Group();tail.position.set(0,1.95,-1.05);body.add(tail);
+  for(let i=0;i<6;i++)blob(tail,.19-i*.012,mane,0,-i*.2,-.08-Math.sin(i*.5)*.22,.8,1.4,.8);
+  const legs=[],knees=[];
+  for(const [x,z] of [[-.32,.7],[.32,.7],[-.32,-.72],[.32,-.72]]){
+    const l=new THREE.Group();l.position.set(x,1.4,z);body.add(l);
+    cyl(l,.2,.12,.72,color,0,-.34,0,10);
+    const k=new THREE.Group();k.position.y=-.7;l.add(k);
+    ball(k,.125,color,0,0,0);cyl(k,.11,.09,.6,color,0,-.3,0,10);
+    cyl(k,.12,.17,.18,0x222222,0,-.66,0,10);
+    legs.push(l);knees.push(k);
+  }
+  scene.add(g);
+  return {g,body,neck,legs,knees,tail,mats:[color,mane]};
+}
+function walk(h,phase,amp){
+  const o=[0,Math.PI,Math.PI*1.2,.2*Math.PI];
+  h.legs.forEach((l,i)=>{l.rotation.x=Math.sin(phase+o[i])*amp;h.knees[i].rotation.x=Math.max(0,Math.cos(phase+o[i]))*amp*(i<2?1.6:-.9)});
+}
+
+/* spēlētājs */
+const coats=[[0xf0e6d2,0x8a6a45],[0x9a4f24,0x2b1608],[0x2a2422,0x050505],[0xe0a54a,0xfff2cc],[0xbfc3c8,0x55585e],[0xff9ec4,0x9b5cff]];
+let coat=0,me;
+function rider(){
+  const b=me.body;
+  blob(b,.5,0x7a2e1d,0,2.18,0,1.1,.28,1.1);box(b,1.12,.5,.7,0x2e5fb7,0,1.93,0);
+  cyl(b,.25,.3,.75,0xd93b3b,0,2.68,0);ball(b,.27,0xf2c29b,0,3.28,0);
+  blob(b,.3,0x222222,0,3.4,-.02,1,.75,1.05);
+  for(const s of [-1,1]){
+    ball(b,.035,0x222222,s*.09,3.3,.26);
+    cyl(b,.09,.07,.7,0xd93b3b,s*.3,2.72,.22).rotation.x=-.9;
+    box(b,.2,.75,.25,0x333a4d,s*.58,1.95,.15).rotation.x=-.35;box(b,.24,.18,.4,0x3b2414,s*.58,1.55,.34);
+  }
+}
+function makeMe(i){coat=i;if(me)scene.remove(me.g);me=horse(...coats[i]);rider()}
+makeMe(0);
+
+/* zirgi, ko barot */
+const ICON=['🍎','🥕','🌾'];
+const defs=[["Ruksis",0x8b4a22,0x2b1608],["Pērle",0xd9d9d9,0x777777],["Melnis",0x26211f,0x000000],["Zelta",0xd79a3c,0xfff0c0],["Brūnis",0x5a3418,0x1b0e05],["Saulīte",0xc96a2b,0xf5d08a]];
+const herd=defs.map(([name,c,m],i)=>{
+  const h=horse(c,m),a=i/6*6.28+.5;
+  h.g.position.set(Math.cos(a)*22,0,Math.sin(a)*22+4);
+  Object.assign(h,{fav:i%3,name,food:0,dir:rnd(0,6.28),t:rnd(1,4),moving:true,eat:0,phase:0});
+  addLabel(h);
+  return h;
+});
+function addLabel(h){
+  const c2=document.createElement('canvas');c2.width=256;c2.height=80;
+  h.cv=c2;h.tex=new THREE.CanvasTexture(c2);
+  h.label=new THREE.Sprite(new THREE.SpriteMaterial({map:h.tex,depthTest:false}));
+  h.label.scale.set(3.2,1,1);h.label.position.y=4.2;h.g.add(h.label);drawLabel(h);
+}
+function drawLabel(h){
+  const c=h.cv.getContext('2d');c.clearRect(0,0,256,80);
+  c.fillStyle='rgba(255,248,232,.95)';c.fillRect(0,0,256,80);
+  c.fillStyle='#2b1d10';c.font='bold 30px system-ui';c.textAlign='center';
+  c.fillText(h.name+' '+(h.food>=3?'❤️':ICON[h.fav]),128,34);
+  for(let i=0;i<3;i++){c.fillStyle=i<h.food?'#4caf50':'#c9bba5';c.fillRect(38+i*62,48,56,20)}
+  h.tex.needsUpdate=true;
+}
+
+/* barība */
+const items=[];
+function free(x,z){return obstacles.every(o=>Math.hypot(x-o.x,z-o.z)>o.r+2)}
+function place(it){let x,z;do{x=rnd(-130,130);z=rnd(-130,130)}while(!free(x,z));it.g.position.set(x,1.2,z);it.g.visible=true}
+/* bezgalīgā pasaule: gabali 40x40 */
+const SIZE=40,VIEW=3,chunks=new Map(),eatenAt=new Map(),wild=[];let friends=0;
+const fedWild=new Set();
+const G={trunk:new THREE.CylinderGeometry(.3,.45,2.4,7),low:new THREE.ConeGeometry(2,3,8),top:new THREE.ConeGeometry(1.5,2.4,8),
+  crown:new THREE.SphereGeometry(1.9,10,8),rock:new THREE.DodecahedronGeometry(1),tuft:new THREE.ConeGeometry(.1,.5,4),
+  flower:new THREE.SphereGeometry(.13,6,5),apple:new THREE.SphereGeometry(.45,10,8),stem:new THREE.BoxGeometry(.08,.3,.08),
+  carrot:new THREE.ConeGeometry(.3,1.1,8),leaf:new THREE.CylinderGeometry(.18,.05,.35,8),hay:new THREE.CylinderGeometry(.55,.55,.9,12)};
+function seeded(cx,cz){let a=(Math.imul(cx,374761393)^Math.imul(cz,668265263))>>>0;
+  return ()=>{a=(a+0x6D2B79F5)>>>0;let t=Math.imul(a^(a>>>15),1|a);t^=t+Math.imul(t^(t>>>7),61|t);return((t^(t>>>14))>>>0)/4294967296}}
+function foodMesh(kind){
+  const g=new THREE.Group();
+  if(kind===0){add(g,G.apple,0xe02b2b,0,0,0);add(g,G.stem,0x4a2d12,0,.55,0)}
+  else if(kind===1){add(g,G.carrot,0xff8a1f,0,0,0).rotation.x=Math.PI;add(g,G.leaf,0x2f9e3a,0,.7,0)}
+  else add(g,G.hay,0xe8c14d,0,0,0).rotation.z=Math.PI/2;
+  return g;
+}
+function makeChunk(cx,cz){
+  const r=seeded(cx,cz),key=cx+','+cz,g=new THREE.Group(),c={g,obs:[],items:[],wild:null};
+  const px=()=>(cx+r())*SIZE,pz=()=>(cz+r())*SIZE,o=new THREE.Object3D();
+  const forest=r()<.18,n=forest?12:Math.floor(r()*4),autumn=r()<.12;
+  for(let i=0;i<n;i++){
+    const x=px(),z=pz(),round=r()<.35,k=.8+r()*.6;if(Math.hypot(x,z)<52)continue;
+    const t=new THREE.Group();t.position.set(x,0,z);t.scale.setScalar(k);g.add(t);
+    add(t,G.trunk,0x6b4423,0,1.2,0);
+    if(round)add(t,G.crown,autumn?0xd9822b:0x4aa043,0,3.6,0);
+    else{add(t,G.low,autumn?0xb5562a:0x2f7d32,0,3.6,0);add(t,G.top,autumn?0xc97030:0x3a9440,0,5,0)}
+    c.obs.push({x,z,r:.8*k});
+  }
+  if(r()<.3){const x=px(),z=pz();if(Math.hypot(x,z)>52){const m=add(g,G.rock,0x8c8f93,x,.6,z);m.scale.set(1.5,1,1.3);c.obs.push({x,z,r:1.6})}}
+  const scatter=(geo,color,count,y)=>{const m=new THREE.InstancedMesh(geo,mat(color),count);
+    for(let i=0;i<count;i++){o.position.set(px(),y,pz());o.rotation.set((r()-.5)*.6,r()*6,(r()-.5)*.6);o.scale.setScalar(.6+r()*.7);o.updateMatrix();m.setMatrixAt(i,o.matrix)}
+    m.frustumCulled=false;g.add(m)};
+  scatter(G.tuft,0x5f9e3a,70,.2);
+  scatter(G.flower,[0xffffff,0xffd633,0xff6fa5,0x9b6bff][Math.floor(r()*4)],14,.14);
+  for(let i=0;i<2;i++){
+    const x=px(),z=pz(),kind=Math.floor(r()*3);
+    if(!free(x,z)||c.obs.some(q=>Math.hypot(x-q.x,z-q.z)<q.r+1))continue;
+    const m=foodMesh(kind);m.position.set(x,.8,z);g.add(m);c.items.push({g:m,kind,id:key+':'+i});
+  }
+  if(Math.hypot(cx+.5,cz+.5)*SIZE>75&&r()<.14){
+    const x=(cx+.5)*SIZE,z=(cz+.5)*SIZE,col=coats[Math.floor(r()*coats.length)];
+    const h=horse(...col);h.g.position.set(x,0,z);
+    Object.assign(h,{wild:key,home:{x,z},fav:Math.floor(r()*3),name:'Savvaļas',food:fedWild.has(key)?3:0,dir:r()*6.28,t:2,moving:true,eat:0,phase:0});
+    addLabel(h);c.wild=h;wild.push(h);
+  }
+  scene.add(g);c.items.forEach(i=>items.push(i));chunks.set(key,c);
+}
+function dropChunk(key){
+  const c=chunks.get(key);scene.remove(c.g);
+  c.g.children.forEach(m=>{if(m.isInstancedMesh)m.dispose()});
+  c.items.forEach(i=>items.splice(items.indexOf(i),1));
+  if(c.wild){const h=c.wild;scene.remove(h.g);h.g.traverse(m=>{if(m.isMesh)m.geometry.dispose()});h.tex.dispose();h.label.material.dispose();wild.splice(wild.indexOf(h),1)}
+  chunks.delete(key);
+}
+let here='';
+function updateChunks(){
+  const cx=Math.floor(P.x/SIZE),cz=Math.floor(P.z/SIZE),now=cx+','+cz;
+  if(now===here)return;here=now;
+  for(const k of [...chunks.keys()]){const [x,z]=k.split(',').map(Number);if(Math.abs(x-cx)>VIEW||Math.abs(z-cz)>VIEW)dropChunk(k)}
+  for(let x=cx-VIEW;x<=cx+VIEW;x++)for(let z=cz-VIEW;z<=cz+VIEW;z++)if(!chunks.has(x+','+z))makeChunk(x,z);
+}
+/* zelta pakavi */
+const shoes=Array.from({length:10},()=>{const g=new THREE.Group();
+  const m=new THREE.Mesh(new THREE.TorusGeometry(.55,.14,8,20,4.4),new THREE.MeshBasicMaterial({color:0xffcf2e}));m.rotation.z=-.63;g.add(m);scene.add(g);
+  const s={g,got:false};place(s);return s});
+/* sacīkšu vārti */
+const track=[[0,26],[-24,20],[-34,-6],[-14,-14],[4,-28],[18,-4],[34,0],[16,16]];
+const ring=new THREE.Mesh(new THREE.TorusGeometry(2.6,.25,10,32),new THREE.MeshBasicMaterial({color:0xffe14a}));ring.visible=false;scene.add(ring);
+let race=-1,raceT=0,best=0;try{best=+localStorage.getItem('zf-best')||0}catch(e){}
+function showRing(){const [x,z]=track[race],[px,pz]=race?track[race-1]:[P.x,P.z];ring.position.set(x,2.2,z);ring.rotation.y=Math.atan2(x-px,z-pz);ring.visible=true}
+function stopRace(){race=-1;ring.visible=false;$('bRace').textContent='🏁 Sacīkstes'}
+function startRace(){if(!playing)return;if(race>=0){stopRace();return}race=0;raceT=0;showRing();$('bRace').textContent='✖ Beigt';say('Jāj cauri zelta riņķiem!');beep(660,.3)}
+/* daļiņas */
+const parts=[],pGeo=new THREE.SphereGeometry(.13,6,5);
+function burst(x,y,z,c,n=10){for(let i=0;i<n;i++){const m=new THREE.Mesh(pGeo,mat(c));m.position.set(x,y,z);scene.add(m);parts.push({m,vx:rnd(-2,2),vy:rnd(1,4),vz:rnd(-2,2),t:rnd(.5,1)})}}
+
+let bag=[0,0,0],stam=1,dustT=0,hoofT=0,time=0,playing=false,won=false;
+const P={x:0,z:0,yaw:0,speed:0,y:0,vy:0,phase:0};
+
+let ac,mute=false;
+function beep(f,d=.12){
+  if(mute)return;
+  try{ac=ac||new AudioContext();const o=ac.createOscillator(),g=ac.createGain();o.frequency.value=f;o.type='triangle';
+  g.gain.setValueAtTime(.15,ac.currentTime);g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+d);
+  o.connect(g).connect(ac.destination);o.start();o.stop(ac.currentTime+d)}catch(e){}
+}
+let msgT;
+function say(t,ms=1800){$('msg').textContent=t;$('msg').style.display='block';clearTimeout(msgT);msgT=setTimeout(()=>$('msg').style.display='none',ms)}
+function neigh(){if(mute)return;try{ac=ac||new AudioContext();const o=ac.createOscillator(),g=ac.createGain(),l=ac.createOscillator(),lg=ac.createGain(),t=ac.currentTime;
+  o.type='sawtooth';o.frequency.setValueAtTime(900,t);o.frequency.exponentialRampToValueAtTime(300,t+.8);l.frequency.value=14;lg.gain.value=70;l.connect(lg).connect(o.frequency);
+  g.gain.setValueAtTime(.07,t);g.gain.exponentialRampToValueAtTime(.001,t+.85);o.connect(g).connect(ac.destination);o.start();l.start();o.stop(t+.9);l.stop(t+.9)}catch(e){}}
+function near(){
+  let best=null,bd=4.2;
+  for(const h of [...herd,...wild]){const d=Math.hypot(h.g.position.x-P.x,h.g.position.z-P.z);if(d<bd){bd=d;best=h}}
+  return best;
+}
+function feed(){
+  if(!playing)return;
+  const h=near();
+  if(!h){say('Pieej tuvāk zirgam');return}
+  if(h.food>=3){say(h.name+' jau ir paēdis');return}
+  let k=bag[h.fav]?h.fav:bag.findIndex(n=>n>0);
+  if(k<0){say('Soma tukša, savāc barību!');return}
+  bag[k]--;h.food=Math.min(3,h.food+(k===h.fav?2:1));h.eat=2;drawLabel(h);neigh();
+  burst(h.g.position.x,3,h.g.position.z,0xff4d7a,k===h.fav?22:8);
+  if(h.wild&&h.food>=3){fedWild.add(h.wild);friends++}
+  say(h.food>=3?h.name+' ir paēdis un laimīgs! ❤️':k===h.fav?'Mīļākais ēdiens! '+h.name+' priecājas':'Ņam, ņam! '+h.name+' ēd');
+  if(!won&&herd.every(q=>q.food>=3)){
+    won=true;playing=false;
+    $('card').innerHTML='<h1>🏆 Uzvara!</h1><p>Visi zirgi paēduši '+Math.round(time)+' sekundēs.</p><button id="again">Spēlēt vēlreiz</button>';
+    $('start').style.display='flex';$('again').onclick=reset;
+  }
+}
+function jump(){if(playing&&P.y===0){P.vy=8.5;beep(300)}}
+function reset(){
+  eatenAt.clear();fedWild.clear();friends=0;wild.forEach(h=>{h.food=0;drawLabel(h)});bag=[0,0,0];stam=1;time=0;won=false;stopRace();shoes.forEach(s=>{s.got=false;place(s)});Object.assign(P,{x:0,z:0,yaw:0,speed:0,y:0,vy:0});
+  herd.forEach(h=>{h.food=0;drawLabel(h)});items.forEach(it=>{it.wait=0;place(it)});
+  $('start').style.display='none';playing=true;
+}
+
+const keys={};
+addEventListener('keydown',e=>{
+  keys[e.code]=1;
+  if(e.code==='Space'){e.preventDefault();jump()}
+  if(e.code==='KeyE'&&!e.repeat)feed();
+  if(e.code.startsWith('Arrow'))e.preventDefault();
+});
+addEventListener('keyup',e=>keys[e.code]=0);
+addEventListener('blur',()=>{for(const k in keys)keys[k]=0});
+coats.forEach(([c],i)=>{const b=document.createElement('button');b.className='sw'+(i?'':' on');b.style.background='#'+c.toString(16).padStart(6,'0');b.setAttribute('aria-label','Zirga krāsa '+(i+1));
+  b.onclick=()=>{makeMe(i);[...$('pick').children].forEach((q,j)=>q.classList.toggle('on',i===j))};$('pick').append(b)});
+$('bHome').onclick=e=>{e.target.blur();if(!playing)return;stopRace();Object.assign(P,{x:0,z:0,y:0,vy:0,speed:0});first=true;say('Atpakaļ fermā')};
+$('bRace').onclick=e=>{e.target.blur();startRace()};
+$('bSky').onclick=e=>{e.target.blur();setSky((mode+1)%3)};
+$('bSnd').onclick=e=>{e.target.blur();mute=!mute;e.target.textContent=mute?'🔇':'🔊'};
+$('go').onclick=()=>{$('go').blur();neigh();$('start').style.display='none';playing=true};
+const tap=(id,fn)=>$(id).addEventListener('pointerdown',e=>{e.preventDefault();fn()});
+tap('bFeed',feed);tap('bJump',jump);
+let running=false;
+tap('bRun',()=>{running=!running;$('bRun').style.background=running?'#3d8b3d':''});
+const joy={x:0,y:0,id:null};
+function joyMove(e){
+  if(e.pointerId!==joy.id)return;
+  const r=$('joy').getBoundingClientRect();
+  let x=(e.clientX-r.left-65)/45,y=(e.clientY-r.top-65)/45;const l=Math.hypot(x,y);if(l>1){x/=l;y/=l}
+  joy.x=x;joy.y=y;$('knob').style.transform=`translate(${x*40}px,${y*40}px)`;
+}
+function joyEnd(e){if(e.pointerId!==joy.id)return;joy.id=null;joy.x=joy.y=0;$('knob').style.transform=''}
+$('joy').addEventListener('pointerdown',e=>{joy.id=e.pointerId;$('joy').setPointerCapture(e.pointerId);joyMove(e)});
+$('joy').addEventListener('pointermove',joyMove);
+$('joy').addEventListener('pointerup',joyEnd);$('joy').addEventListener('pointercancel',joyEnd);
+
+function update(dt){
+  time+=dt;
+  const fwd=(keys.KeyW||keys.ArrowUp?1:0)-(keys.KeyS||keys.ArrowDown?1:0)-joy.y;
+  const turn=(keys.KeyA||keys.ArrowLeft?1:0)-(keys.KeyD||keys.ArrowRight?1:0)-joy.x;
+  const wantFast=keys.ShiftLeft||keys.ShiftRight||running,fast=wantFast&&stam>.02;
+  stam=Math.max(0,Math.min(1,stam+(fast&&Math.abs(P.speed)>5?-dt/7:dt/6)));
+  const target=Math.max(-.35,Math.min(1,fwd))*(fast?17:9);
+  P.speed+=(target-P.speed)*Math.min(1,dt*3);
+  P.yaw+=Math.max(-1,Math.min(1,turn))*dt*2.3;
+  P.vy-=22*dt;P.y+=P.vy*dt;if(P.y<0){P.y=0;P.vy=0}
+  const ox=P.x,oz=P.z;
+  P.x+=Math.sin(P.yaw)*P.speed*dt;P.z+=Math.cos(P.yaw)*P.speed*dt;
+  for(const o of [...obstacles,...[...chunks.values()].flatMap(c=>c.obs)]){
+    const dx=P.x-o.x,dz=P.z-o.z,d=Math.hypot(dx,dz)||1,m=o.r+.8;
+    if(d<m){P.x=o.x+dx/d*m;P.z=o.z+dz/d*m}
+  }
+  if(P.y<.9)for(const [x,z] of hurdles){
+    if(Math.abs(P.x-x)<2.4&&Math.abs(P.z-z)<.7){P.x=ox;P.z=oz;P.speed=0;say('Lec pāri šķērslim!',900)}
+  }
+  for(const it of items){
+    const back=eatenAt.get(it.id);it.g.visible=!back||time>back;if(!it.g.visible)continue;
+    if(P.y<1.5&&Math.hypot(it.g.position.x-P.x,it.g.position.z-P.z)<1.8&&bag[0]+bag[1]+bag[2]<9){
+      bag[it.kind]++;it.g.visible=false;eatenAt.set(it.id,time+40);beep(900,.08);burst(it.g.position.x,1,it.g.position.z,0xfff27a,8);
+    }
+  }
+  for(const s of shoes){
+    if(!s.got&&Math.hypot(s.g.position.x-P.x,s.g.position.z-P.z)<2){
+      s.got=true;s.g.visible=false;stam=1;burst(P.x,2.5,P.z,0xffcf2e,20);beep(1000);setTimeout(()=>beep(1400),90);
+      const n=shoes.filter(q=>q.got).length;say(n===10?'Visi 10 zelta pakavi! 🌟':'Zelta pakavs! '+n+'/10');
+    }
+  }
+  if(race>=0){
+    raceT+=dt;
+    if(Math.hypot(ring.position.x-P.x,ring.position.z-P.z)<3){
+      burst(ring.position.x,2.5,ring.position.z,0xffe14a,16);beep(700+race*90);race++;
+      if(race===track.length){
+        const rec=!best||raceT<best;if(rec){best=raceT;try{localStorage.setItem('zf-best',best)}catch(e){}}
+        say((rec?'🏆 Jauns rekords: ':'Finišs: ')+raceT.toFixed(1)+' s',3500);stopRace();
+      }else showRing();
+    }
+  }
+  const sp=Math.abs(P.speed);
+  if(sp>3&&P.y===0){
+    hoofT-=dt;if(hoofT<=0){hoofT=2.6/sp;beep(110,.05)}
+    dustT-=dt;if(sp>11&&dustT<=0){dustT=.08;burst(P.x-Math.sin(P.yaw),.2,P.z-Math.cos(P.yaw),0xc9a878,2)}
+  }
+}
+function updateWorld(dt,now){
+  const t=now/1000;
+  blades.rotation.z+=dt*.9;
+  const wrap=(v,c,w)=>c+((v-c+w)%(2*w)+2*w)%(2*w)-w;
+  clouds.forEach(c=>{c.position.x=wrap(c.position.x+dt*1.2,P.x,160);c.position.z=wrap(c.position.z,P.z,160)});
+  bugs.forEach(b=>{b.userData.x=wrap(b.userData.x,P.x,45);b.userData.z=wrap(b.userData.z,P.z,45)});
+  ground.position.set(P.x,0,P.z);grassTex.offset.set(P.x/10,-P.z/10);
+  hills.position.set(P.x,0,P.z);sky.position.set(P.x,0,P.z);
+  ducks.forEach((d,i)=>{const a=t*.25+i*1.6,r=3+i*.8;d.position.set(24+Math.cos(a)*r,Math.sin(t*3+i)*.05,-20+Math.sin(a)*r);d.rotation.y=-a});
+  bugs.forEach(b=>{const u=b.userData;b.position.set(u.x+Math.sin(t*.7+u.p)*3,1.2+Math.sin(t*2+u.p)*.6,u.z+Math.cos(t*.5+u.p)*3);b.rotation.y=u.p+t;b.scale.x=mode===2?.4:Math.abs(Math.sin(t*14+u.p));b.material.color.setHex(mode===2?0xeaff6a:[0xffd633,0xff7ab0,0x7ad0ff][Math.floor(u.p)%3])});
+  shoes.forEach((s,i)=>{s.g.rotation.y+=dt*2;s.g.position.y=1.2+Math.sin(t*2+i)*.2});
+  ring.scale.setScalar(1+Math.sin(t*6)*.05);
+  for(let i=parts.length-1;i>=0;i--){const p=parts[i];p.t-=dt;p.vy-=7*dt;p.m.position.x+=p.vx*dt;p.m.position.y+=p.vy*dt;p.m.position.z+=p.vz*dt;p.m.scale.setScalar(Math.max(.01,p.t));if(p.t<=0){scene.remove(p.m);parts.splice(i,1)}}
+}
+function updateHerd(dt){
+  for(const h of [...herd,...wild]){
+    const p=h.g.position,c=h.home||{x:0,z:0},lim=h.home?15:R-3;
+    h.t-=dt;if(h.t<=0){h.t=rnd(2,5);h.moving=Math.random()<.55;h.dir+=rnd(-1.6,1.6)}
+    const stop=h.eat>0||Math.hypot(p.x-P.x,p.z-P.z)<4.5;
+    h.eat=Math.max(0,h.eat-dt);
+    if(h.moving&&!stop){
+      const nx=p.x+Math.sin(h.dir)*1.6*dt,nz=p.z+Math.cos(h.dir)*1.6*dt;
+      if(Math.abs(nx-c.x)<lim&&Math.abs(nz-c.z)<lim&&free(nx,nz)){p.x=nx;p.z=nz;h.phase+=dt*5;walk(h,h.phase,.4)}
+      else h.dir+=Math.PI*.7;
+    }else walk(h,0,0);
+    h.g.rotation.y=h.dir;
+    const down=h.eat>0?1.5+Math.sin(time*10)*.12:0;
+    h.neck.rotation.x+=(down-h.neck.rotation.x)*Math.min(1,dt*6);
+    h.tail.rotation.z=Math.sin(time*3+h.t)*.25;
+  }
+}
+const mc=$('map').getContext('2d');
+function drawMap(){
+  mc.clearRect(0,0,120,120);
+  const dot=(x,z,c,r,edge)=>{let dx=(P.x-x)*.8,dz=(P.z-z)*.8;const l=Math.hypot(dx,dz);if(l>54){if(!edge)return;dx*=54/l;dz*=54/l}
+    mc.fillStyle=c;mc.beginPath();mc.arc(60+dx,60+dz,r,0,7);mc.fill()};
+  wild.forEach(h=>dot(h.g.position.x,h.g.position.z,h.food>=3?'#ff4d7a':'#8a2be2',4));
+  dot(0,0,'#d32f2f',6,true);
+  items.forEach(i=>i.g.visible&&dot(i.g.position.x,i.g.position.z,'#ffd633',1.8));
+  herd.forEach(h=>dot(h.g.position.x,h.g.position.z,h.food>=3?'#ff4d7a':'#5a3418',4));
+  shoes.forEach(s=>!s.got&&dot(s.g.position.x,s.g.position.z,'#fff',2.5,true));
+  if(race>=0){dot(ring.position.x,ring.position.z,'#fff200',6,true)}
+  dot(P.x,P.z,'#1e5bff',4.5);
+}
+
+let last=performance.now(),first=true;
+function loop(now){
+  const dt=Math.min(.05,(now-last)/1000);last=now;
+  if(playing){update(dt);updateHerd(dt)}
+  updateChunks();updateWorld(dt,now);
+  me.tail.rotation.x=Math.min(1,Math.abs(P.speed)*.06);
+  me.g.position.set(P.x,P.y,P.z);me.g.rotation.y=P.yaw;
+  P.phase+=dt*Math.abs(P.speed)*1.2;
+  walk(me,P.phase,playing?Math.min(.75,Math.abs(P.speed)*.08):0);
+  me.body.rotation.x=P.y>0?-P.vy*.03:0;
+  me.body.position.y=playing?Math.abs(Math.sin(P.phase))*Math.abs(P.speed)*.012:0;
+  items.forEach((it,i)=>{it.g.rotation.y+=dt*1.5;it.g.position.y=.8+Math.sin(now/300+i)*.15});
+  const want=new THREE.Vector3(P.x-Math.sin(P.yaw)*9,5.5+P.y*.4,P.z-Math.cos(P.yaw)*9);
+  if(first){cam.position.copy(want);first=false}else cam.position.lerp(want,Math.min(1,dt*5));
+  cam.lookAt(P.x,2.2,P.z);
+  sun.position.set(P.x+15,30,P.z+10);sun.target.position.set(P.x,0,P.z);
+  $('hud').innerHTML=`🎒 🍎${bag[0]} 🥕${bag[1]} 🌾${bag[2]}<br>❤️ Paēduši: ${herd.filter(h=>h.food>=3).length}/6<br>🐎 Savvaļas draugi: ${friends}<br>📍 ${Math.round(Math.hypot(P.x,P.z))} m no fermas<br>🌟 Pakavi: ${shoes.filter(s=>s.got).length}/10<br>⏱ ${Math.round(time)} s${race>=0?'<br>🏁 '+raceT.toFixed(1)+' s ('+race+'/8)':best?'<br>Rekords: '+best.toFixed(1)+' s':''}<div id="stam"><i style="width:${stam*100}%"></i></div>`;
+  const h=playing&&near();
+  $('hint').style.display=h&&h.food<3&&bag[0]+bag[1]+bag[2]?'block':'none';
+  if(h)$('hint').textContent='Spied E vai 🍎, lai pabarotu: '+h.name;
+  drawMap();ren.render(scene,cam);requestAnimationFrame(loop);
+}
+herd.forEach(drawLabel);
+
+window.claude?.hot?.snapshot?.(()=>({v:3,friends,w:[...fedWild],bag,time,won,P,coat,mode,s:shoes.map(s=>s.got),f:herd.map(h=>h.food),playing}));
+function boot(d){
+  if(d&&d.v===3&&!d.won){friends=d.friends;d.w.forEach(k=>fedWild.add(k));makeMe(d.coat);setSky(d.mode);shoes.forEach((s,i)=>{s.got=d.s[i];s.g.visible=!d.s[i]});bag=d.bag;time=d.time;Object.assign(P,d.P);herd.forEach((h,i)=>{h.food=d.f[i];drawLabel(h)});if(d.playing){playing=true;$('start').style.display='none'}}
+  requestAnimationFrame(loop);
+}
+window.claude?.hot?.ready?window.claude.hot.ready(boot):boot(window.claude?.hot?.data);
+</script>
+</body>
+</html>
